@@ -8,21 +8,24 @@
 :root{color-scheme:light dark;
   --bg:light-dark(#f4f7f9,#0d1419);--card:light-dark(#ffffff,#16212a);
   --ink:light-dark(#10202b,#e6eef3);--mute:light-dark(#5b6c78,#8fa3b1);
-  --line:light-dark(#dde5ea,#26343f);--acc:#1f8fff;--ok:#1aa36f;--warn:#d98a00;--bad:#d64545}
+  --line:light-dark(#dde5ea,#26343f);--acc:#1f8fff;--ok:#1aa36f;--warn:#d98a00;--bad:#d64545;
+  --s1:#3d9bff;--s2:#ff8a3d}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:1000px;margin:0 auto;padding:20px 16px 40px}
 h1{font-size:clamp(24px,4vw,34px);line-height:1.1;margin:0 0 4px}
 .sub{color:var(--mute);margin:0 0 18px}
 .top{display:flex;flex-wrap:wrap;gap:12px;align-items:stretch;margin-bottom:12px}
-.big{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 18px;flex:1 1 220px}
-.big .lbl{color:var(--mute);font-size:14px}
-.big .val{font-size:clamp(36px,7vw,56px);font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}
+.big{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 18px;flex:1 1 200px}
+.big .lbl{color:var(--mute);font-size:14px;display:flex;align-items:center;gap:8px}
+.big .val{font-size:clamp(32px,6vw,50px);font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums;white-space:nowrap}
 .big .val small{font-size:.45em;font-weight:500;color:var(--mute)}
+.sw{width:14px;height:4px;border-radius:2px;flex:none}
 .status{display:flex;align-items:center;gap:8px;font-size:15px}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--mute);flex:none}
 .dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
-.fig{position:relative;height:clamp(260px,45vh,420px);background:var(--card);border:1px solid var(--line);border-radius:14px}
+/* Chart box is always dark so the white tick labels read in light and dark mode */
+.fig{position:relative;height:clamp(260px,45vh,420px);background:#121b22;border:1px solid var(--line);border-radius:14px}
 .fig canvas{position:absolute;inset:0;width:100%;height:100%}
 .gw{margin-top:16px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 18px}
 .gw h2{font-size:18px;margin:0 0 6px}
@@ -37,17 +40,22 @@ code{font-size:13px;overflow-wrap:anywhere}
 <body>
 <main>
   <h1>Live force sensor</h1>
-  <p class="sub">Weight over the last 60 seconds, updated live.</p>
+  <p class="sub">Both sensors over the last 60 seconds, updated live.</p>
 
   <div class="top">
     <div class="big">
-      <div class="lbl">Current weight</div>
-      <div class="val" id="cur">--<small> g</small></div>
+      <div class="lbl"><span class="sw" style="background:var(--s1)"></span>Sensor 1</div>
+      <div class="val" id="cur1">--<small></small></div>
+      <div class="lbl" id="volt1"></div>
+    </div>
+    <div class="big">
+      <div class="lbl"><span class="sw" style="background:var(--s2)"></span>Sensor 2</div>
+      <div class="val" id="cur2">--<small></small></div>
+      <div class="lbl" id="volt2"></div>
     </div>
     <div class="big">
       <div class="lbl">Status</div>
       <div class="status"><span class="dot" id="dot"></span><span id="stat">Connecting to server…</span></div>
-      <div class="lbl" id="volt" style="margin-top:6px"></div>
     </div>
   </div>
 
@@ -71,26 +79,32 @@ code{font-size:13px;overflow-wrap:anywhere}
 const DEVICE_NAME  = 'ForceSensor';
 const SERVICE_UUID = '7e1a0001-5c2b-4f7e-9d3a-6b1f2c9e8a10';
 const DATA_UUID    = '7e1a0002-5c2b-4f7e-9d3a-6b1f2c9e8a10';
-const UNITS        = 'kPa';
+const UNITS        = 'g';          // <-- change to 'lbs' or 'kPa' to match the sketch
+const DECIMALS     = 1;            // decimal places shown
 const WINDOW_MS    = 60000;
+const NAMES        = ['Sensor 1', 'Sensor 2'];
+const COLORS       = ['#3d9bff', '#ff8a3d'];
+const TICK_COLOR   = '#ffffff';                  // chart labels
+const GRID_COLOR   = 'rgba(255,255,255,0.25)';   // chart grid lines
 // Public broker: anyone who knows the channel name can read/write it.
 // Change CHANNEL to your own random string; add ?ch=name to the URL to override.
 const BROKER       = 'wss://broker.hivemq.com:8884/mqtt';
 const CHANNEL      = new URLSearchParams(location.search).get('ch') || 'fsensor-q7m2x9k4';
-const T_LIVE = CHANNEL + '/live', T_HIST = CHANNEL + '/history';
+// "/v2" topics: two-sensor data format
+const T_LIVE = CHANNEL + '/v2/live', T_HIST = CHANNEL + '/v2/history';
 
 const $ = id => document.getElementById(id);
 $('topic').textContent = CHANNEL;
 document.querySelectorAll('.val small').forEach(e => e.textContent = ' ' + UNITS);
 
-let pts = [];            // [timestamp ms, weight]
-let lastRecv = 0;        // local time of last data
-let lastVolt = null;
+let pts = [];            // [timestamp ms, weight1, weight2]
+let lastRecv = 0;        // time of last data
+let lastVolt = [null, null];
 let mqttOk = false, isGateway = false;
 
-function addPoint(t, w) {
+function addPoint(t, w1, w2) {
   if (pts.length && t <= pts[pts.length - 1][0]) return;
-  pts.push([t, w]);
+  pts.push([t, w1, w2]);
   const cut = t - WINDOW_MS;
   while (pts.length && pts[0][0] < cut) pts.shift();
 }
@@ -107,12 +121,11 @@ client.on('message', (topic, buf) => {
   let m; try { m = JSON.parse(buf.toString()); } catch { return; }
   if (topic === T_HIST && Array.isArray(m.p)) {
     const latest = pts.length ? pts[pts.length - 1][0] : 0;
-    for (const [t, w] of m.p) if (t > latest) addPoint(+t, +w);
-    // History carries the gateway's timestamps; treat the newest as last data time
+    for (const [t, a, b] of m.p) if (t > latest) addPoint(+t, +a, +b);
     if (m.p.length) lastRecv = Math.max(lastRecv, Math.min(Date.now(), +m.p[m.p.length - 1][0]));
-  } else if (topic === T_LIVE && typeof m.t === 'number') {
-    addPoint(m.t, +m.w);
-    lastVolt = m.v;
+  } else if (topic === T_LIVE && typeof m.t === 'number' && Array.isArray(m.w)) {
+    addPoint(m.t, +m.w[0], +m.w[1]);
+    if (Array.isArray(m.v)) lastVolt = m.v;
     lastRecv = Date.now();
   }
 });
@@ -126,11 +139,14 @@ async function startNotify() {
   const ch = await svc.getCharacteristic(DATA_UUID);
   ch.addEventListener('characteristicvaluechanged', e => {
     const dv = e.target.value;
-    if (dv.byteLength < 8) return;
-    const w = dv.getFloat32(0, true), v = dv.getFloat32(4, true);
+    if (dv.byteLength < 16) return;   // expects the two-sensor sketch
+    const w1 = dv.getFloat32(0, true), v1 = dv.getFloat32(4, true);
+    const w2 = dv.getFloat32(8, true), v2 = dv.getFloat32(12, true);
     const t = Date.now();
-    addPoint(t, w); lastVolt = v; lastRecv = t;
-    if (mqttOk) client.publish(T_LIVE, JSON.stringify({ t, w: +w.toFixed(1), v: +v.toFixed(3) }));
+    addPoint(t, w1, w2); lastVolt = [v1, v2]; lastRecv = t;
+    if (mqttOk) client.publish(T_LIVE, JSON.stringify({
+      t, w: [+w1.toFixed(3), +w2.toFixed(3)], v: [+v1.toFixed(3), +v2.toFixed(3)]
+    }));
   });
   await ch.startNotifications();
   $('gwstat').textContent = 'Connected to ' + (device.name || DEVICE_NAME) + ', forwarding';
@@ -169,7 +185,7 @@ $('btn').addEventListener('click', async () => {
     // opens the page later sees the recent history immediately.
     histTimer = setInterval(() => {
       if (!mqttOk || !pts.length) return;
-      const p = pts.map(([t, w]) => [t, +w.toFixed(1)]);
+      const p = pts.map(([t, a, b]) => [t, +a.toFixed(3), +b.toFixed(3)]);
       client.publish(T_HIST, JSON.stringify({ p }), { retain: true });
     }, 2000);
   } catch (err) {
@@ -194,25 +210,31 @@ function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
 
-  const css = getComputedStyle(document.body);
-  const ink = '#ffffff';
-  const line = 'rgba(255,255,255,0.25)';
-  const acc = css.getPropertyValue('--acc').trim() || '#1f8fff';
-
-  const L = 52, R = 14, T = 14, B = 30;
+  const L = 56, R = 14, T = 30, B = 30;
   const pw = W - L - R, ph = H - T - B;
   const anchor = pts.length ? pts[pts.length - 1][0] : Date.now();
-  const maxW = niceMax(Math.max(10, ...pts.map(p => p[1])) * 1.1);
+  let peak = 0;
+  for (const p of pts) peak = Math.max(peak, p[1], p[2]);
+  const maxW = niceMax(Math.max(peak * 1.1, 10 ** -DECIMALS * 10));
 
   ctx.font = '12px system-ui, sans-serif';
-  ctx.fillStyle = ink; ctx.strokeStyle = line; ctx.lineWidth = 1;
+  ctx.fillStyle = TICK_COLOR; ctx.strokeStyle = GRID_COLOR; ctx.lineWidth = 1;
+
+  // legend
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  let lx = L;
+  NAMES.forEach((n, i) => {
+    ctx.fillStyle = COLORS[i]; ctx.fillRect(lx, 12, 14, 4);
+    ctx.fillStyle = TICK_COLOR; ctx.fillText(n, lx + 20, 14);
+    lx += 20 + ctx.measureText(n).width + 18;
+  });
 
   // y grid
-  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  ctx.textAlign = 'right';
   for (let i = 0; i <= 4; i++) {
     const v = maxW * i / 4, y = T + ph - ph * i / 4;
     ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + pw, y); ctx.stroke();
-    ctx.fillText(+v.toFixed(1) + (i === 4 ? ' ' + UNITS : ''), L - 6, y);
+    ctx.fillText(+v.toFixed(DECIMALS + 1) + (i === 4 ? ' ' + UNITS : ''), L - 6, y);
   }
   // x labels (seconds ago)
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
@@ -226,15 +248,18 @@ function draw() {
     ctx.fillText('Waiting for data…', L + pw / 2, T + ph / 2);
     return;
   }
-  // line
-  ctx.strokeStyle = acc; ctx.lineWidth = 2; ctx.lineJoin = 'round';
-  ctx.beginPath();
-  pts.forEach(([t, w], i) => {
-    const x = L + pw * (1 - (anchor - t) / WINDOW_MS);
-    const y = T + ph - ph * Math.min(w, maxW) / maxW;
-    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  // one line per sensor
+  ctx.lineWidth = 2; ctx.lineJoin = 'round';
+  [1, 2].forEach((k, i) => {
+    ctx.strokeStyle = COLORS[i];
+    ctx.beginPath();
+    pts.forEach((p, j) => {
+      const x = L + pw * (1 - (anchor - p[0]) / WINDOW_MS);
+      const y = T + ph - ph * Math.min(p[k], maxW) / maxW;
+      j ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    });
+    ctx.stroke();
   });
-  ctx.stroke();
 }
 
 function tick() {
@@ -247,9 +272,14 @@ function tick() {
   $('dot').className = 'dot ' + cls;
   $('stat').textContent = msg;
   if (pts.length) {
-    $('cur').firstChild.textContent = pts[pts.length - 1][1].toFixed(1);
+    const last = pts[pts.length - 1];
+    $('cur1').firstChild.textContent = last[1].toFixed(DECIMALS);
+    $('cur2').firstChild.textContent = last[2].toFixed(DECIMALS);
   }
-  $('volt').textContent = lastVolt != null ? 'Sensor output: ' + (+lastVolt).toFixed(3) + ' V' : '';
+  [0, 1].forEach(i => {
+    const v = lastVolt[i];
+    $('volt' + (i + 1)).textContent = v != null ? 'Output: ' + (+v).toFixed(3) + ' V' : '';
+  });
   draw();
 }
 setInterval(tick, 200);
